@@ -69,17 +69,19 @@ def load_stm32_csv(csv_path):
 
 # ─── PRÉTRAITEMENT ────────────────────────────────────────────────────────────
 def preprocess_signal(signal):
-    """Detect R peaks and build normalized (360, 2) beats like training data."""
+    """Detect R peaks and build normalized (360, 3) beats like training data."""
     signal = np.asarray(signal, dtype=np.float32).reshape(-1, 1) - ADC_BASELINE
     if len(signal) < WINDOW_MITBIH:
         raise ValueError(f"Need at least {WINDOW_MITBIH} samples at {STM32_FS} Hz")
 
     # Polyphase resampling avoids the periodic-boundary artifacts of Fourier resample.
     signal_360 = resample_poly(signal, MITBIH_FS, STM32_FS, axis=0).astype(np.float32)
-    # Training used Lead II and V1; for this single-lead device duplicate its lead.
-    signal_360 = np.repeat(signal_360, 2, axis=1)
+    # This single-channel device is treated as Lead II; missing I and V are zero.
+    signal_360 = np.concatenate((np.zeros_like(signal_360), signal_360,
+                                 np.zeros_like(signal_360)), axis=1)
+    detector_lead = int(np.argmax(np.std(signal_360, axis=0)))
     peaks = np.asarray(wfdb.processing.xqrs_detect(
-        signal_360[:, 0], fs=MITBIH_FS, verbose=False), dtype=int)
+        signal_360[:, detector_lead], fs=MITBIH_FS, verbose=False), dtype=int)
     peaks = peaks[(peaks >= BEFORE_PEAK) & (peaks + AFTER_PEAK <= len(signal_360))]
 
     beats = []
@@ -88,11 +90,16 @@ def preprocess_signal(signal):
         if not np.isfinite(beat).all():
             continue
         std = beat.std(axis=0, keepdims=True)
-        if np.any(std < 1e-6):
+        valid_channels = std.reshape(-1) >= 1e-6
+        if not np.any(valid_channels):
             continue
-        beats.append(((beat - beat.mean(axis=0, keepdims=True)) / (std + 1e-8)).astype(np.float32))
+        mean = beat.mean(axis=0, keepdims=True)
+        normalized = np.zeros_like(beat, dtype=np.float32)
+        normalized[:, valid_channels] = ((beat[:, valid_channels] - mean[:, valid_channels]) /
+                                         (std[:, valid_channels] + 1e-8))
+        beats.append(normalized)
     if not beats:
-        return np.empty((0, WINDOW_MITBIH, 2), dtype=np.float32)
+        return np.empty((0, WINDOW_MITBIH, 3), dtype=np.float32)
     return np.stack(beats)
 
 
@@ -112,14 +119,14 @@ def classify(csv_path):
 
     # Prétraiter
     X = preprocess_signal(signal)
-    print(f"  Battements détectés : {len(X)} ({WINDOW_MITBIH} samples × 2 leads)")
+    print(f"  Battements détectés : {len(X)} ({WINDOW_MITBIH} samples × 3 leads)")
 
     # Charger modèle
     model = tf.keras.models.load_model(MODEL_PATH)
     classes = np.load(CLASSES_PATH, allow_pickle=True)
-    if tuple(model.input_shape[1:]) != (WINDOW_MITBIH, 2):
+    if tuple(model.input_shape[1:]) != (WINDOW_MITBIH, 3):
         raise SystemExit(f"Model expects {model.input_shape[1:]}, but this classifier supplies "
-                         f"({WINDOW_MITBIH}, 2). Retrain/export the matching model first.")
+                         f"({WINDOW_MITBIH}, 3). Retrain/export the matching model first.")
     if not len(X):
         raise SystemExit("No usable R-centered beats detected in this recording.")
 

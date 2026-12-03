@@ -56,20 +56,21 @@ def discover(root):
 
 
 def choose_leads(signal, sig_names):
-    """Select Lead II/MLII and V1 where present; duplicate a mono lead."""
+    """Return canonical Lead I, Lead II, Lead V channels; zero-fill missing leads."""
     signal = np.asarray(signal, dtype=np.float32)
     if signal.ndim == 1:
         signal = signal[:, None]
     names = [str(n).strip().upper().replace(" ", "") for n in (sig_names or [])]
-    def find(candidates):
-        return next((i for i, name in enumerate(names) if name in candidates), None)
-    lead_ii = find({"II", "MLII", "MCL1"})
-    lead_v1 = find({"V1", "ECG V1"})
-    if lead_ii is None:
-        lead_ii = 0
-    if lead_v1 is None:
-        lead_v1 = next((i for i in range(signal.shape[1]) if i != lead_ii), lead_ii)
-    return signal[:, [lead_ii, lead_v1]]
+    lead_i = next((i for i, name in enumerate(names)
+                   if name in {"I", "ECGI", "LEADI", "MLI"}), None)
+    lead_ii = next((i for i, name in enumerate(names)
+                    if name in {"II", "ECGII", "LEADII", "MLII", "MCL1"}), None)
+    lead_v = next((i for i, name in enumerate(names)
+                   if name == "V" or name.startswith("V") and name[1:].isdigit()
+                   or name.startswith("ECGV") and name[4:].isdigit()), None)
+    zero = np.zeros(len(signal), dtype=np.float32)
+    return np.column_stack([signal[:, i] if i is not None else zero
+                            for i in (lead_i, lead_ii, lead_v)])
 
 
 def normalize_beat(beat):
@@ -77,9 +78,13 @@ def normalize_beat(beat):
         return None
     mean = beat.mean(axis=0, keepdims=True)
     std = beat.std(axis=0, keepdims=True)
-    if np.any(std < 1e-6):
+    valid_channels = std.reshape(-1) >= 1e-6
+    if not np.any(valid_channels):
         return None
-    return ((beat - mean) / (std + 1e-8)).astype(np.float32)
+    normalized = np.zeros_like(beat, dtype=np.float32)
+    normalized[:, valid_channels] = ((beat[:, valid_channels] - mean[:, valid_channels]) /
+                                     (std[:, valid_channels] + 1e-8))
+    return normalized
 
 
 roots = [os.path.abspath(args.data)]
@@ -190,7 +195,7 @@ for name, arr in (("X_train", X[fit_idx]), ("X_val", X[val_idx]), ("X_test", X[t
 summary = {"sources": roots, "records_found_with_atr": len(records),
            "records_used": used, "records_skipped": skipped,
            "beats_total": int(len(y)), "window_samples": WINDOW,
-           "target_fs": FS_TARGET, "leads": ["II/MLII", "V1"],
+           "target_fs": FS_TARGET, "leads": ["I", "II/MLII", "V-family"],
            "classes": CLASSES.tolist(), "train_shape": list(X[train_idx].shape),
            "fit_shape_after_rebalancing": list(X[fit_idx].shape),
            "validation_shape": list(X[val_idx].shape), "balance": args.balance,

@@ -1,4 +1,4 @@
-"""Train the 360-sample, two-lead, five-class Holter beat classifier."""
+"""Train the 360-sample, three-lead, five-class Holter beat classifier."""
 import argparse
 import json
 import os
@@ -27,8 +27,8 @@ X_train, X_test = load("X_train"), load("X_test")
 y_train, y_test = load("y_train"), load("y_test")
 X_val, y_val = load("X_val"), load("y_val")
 classes = load("classes").astype(str)
-if X_train.ndim != 3 or X_train.shape[1:] != (360, 2):
-    raise SystemExit(f"Holter model expects (records, 360, 2); got {X_train.shape}. Rebuild data.")
+if X_train.ndim != 3 or X_train.shape[1:] != (360, 3):
+    raise SystemExit(f"Holter model expects (records, 360, 3); got {X_train.shape}. Rebuild data.")
 if not np.array_equal(classes, np.array(["F", "N", "S", "V"])):
     raise SystemExit(f"Unexpected AAMI class order: {classes.tolist()}")
 print(f"Train beats: {len(X_train):,}; validation beats: {len(X_val):,}; "
@@ -40,7 +40,7 @@ print("Balanced training counts:", {
 })
 
 model = models.Sequential([
-    layers.Input(shape=(360, 2)),
+    layers.Input(shape=(360, 3)),
     layers.Conv1D(32, 5, padding="same", activation="relu"),
     layers.BatchNormalization(), layers.MaxPooling1D(2), layers.Dropout(0.15),
     layers.Conv1D(64, 5, padding="same", activation="relu"),
@@ -96,5 +96,5 @@ with open(os.path.join(args.model_dir, "classes.txt"), "w", encoding="utf-8") as
 with open(os.path.join(args.model_dir, "results.json"), "w", encoding="utf-8") as f:
     json.dump({"test_accuracy": float(test_acc), "test_loss": float(test_loss),
                "epochs_trained": len(history.history["loss"]),
-               "input_shape": [360, 2], "classes": classes.tolist()}, f, indent=2)
+               "input_shape": [360, 3], "classes": classes.tolist()}, f, indent=2)
 print(f"Saved Holter-compatible model and class order to {args.model_dir}")
