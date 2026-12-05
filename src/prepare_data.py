@@ -20,7 +20,7 @@ DEFAULT_CHALLENGE = os.path.abspath(os.path.join(
     HERE, "../../../../Dataset/physionet.org/files/challenge-2021/1.0.3/training"))
 DEFAULT_OUT = os.path.join(HERE, "dataset")
 FS_TARGET, BEFORE, AFTER, WINDOW = 360, 90, 270, 360
-MAX_BEATS_PER_RECORD = 1200
+MAX_BEATS_PER_RECORD = 400000
 SEED = 42
 AAMI = {"N": "N", "L": "N", "R": "N", "e": "N", "j": "N",
         "A": "S", "a": "S", "J": "S", "S": "S", "V": "V",

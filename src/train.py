@@ -9,19 +9,30 @@ import tensorflow as tf
 from sklearn.metrics import classification_report, confusion_matrix
 from tensorflow.keras import callbacks, layers, models
 
+# Let TensorFlow grow its GPU allocation as needed instead of reserving all VRAM.
+for gpu in tf.config.list_physical_devices("GPU"):
+    try:
+        tf.config.experimental.set_memory_growth(gpu, True)
+    except RuntimeError as exc:
+        print(f"Could not enable GPU memory growth for {gpu.name}: {exc}")
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 parser = argparse.ArgumentParser(description="Train the Holter AAMI beat classifier")
 parser.add_argument("--data", default=os.path.join(HERE, "dataset"), help="prepared beat dataset")
 parser.add_argument("--model-dir", default=os.path.join(HERE, "model"), help="model output directory")
-parser.add_argument("--epochs", type=int, default=200)
-parser.add_argument("--batch-size", type=int, default=128)
+parser.add_argument("--epochs", type=int, default=100)
+parser.add_argument("--batch-size", type=int, default=150,
+                    help="beats per training batch (default: 8; lower this if VRAM is still tight)")
 args = parser.parse_args()
 
 def load(name):
     path = os.path.join(args.data, name + ".npy")
     if not os.path.isfile(path):
         raise SystemExit(f"Missing {path}. Run prepare_data.py first.")
-    return np.load(path, allow_pickle=name.startswith("records_"))
+    # Feature arrays can be many gigabytes. Memory-map them so they are read
+    # from disk by batch instead of loading the whole array into RAM.
+    return np.load(path, allow_pickle=name.startswith("records_"),
+                   mmap_mode="r" if name.startswith("X_") else None)
 
 X_train, X_test = load("X_train"), load("X_test")
 y_train, y_test = load("y_train"), load("y_test")
@@ -38,6 +49,31 @@ if len(X_train) == 0 or len(X_val) == 0:
 print("Balanced training counts:", {
     str(classes[i]): int((y_train == i).sum()) for i in range(len(classes))
 })
+
+
+def make_dataset(features, labels, *, batch_size, shuffle=False):
+    # Generate batches from memory-mapped arrays. This avoids both the full
+    # GPU copy made by Keras' NumPy adapter and a second full-size CPU tensor.
+    def batches():
+        order = np.arange(len(features))
+        if shuffle:
+            np.random.default_rng().shuffle(order)
+        for start in range(0, len(order), batch_size):
+            indices = order[start:start + batch_size]
+            yield np.asarray(features[indices]), np.asarray(labels[indices])
+
+    signature = (
+        tf.TensorSpec(shape=(None, *features.shape[1:]), dtype=tf.as_dtype(features.dtype)),
+        tf.TensorSpec(shape=(None,), dtype=tf.as_dtype(labels.dtype)),
+    )
+    with tf.device("/CPU:0"):
+        dataset = tf.data.Dataset.from_generator(batches, output_signature=signature)
+    return dataset.prefetch(1)
+
+
+train_data = make_dataset(X_train, y_train, batch_size=args.batch_size, shuffle=True)
+val_data = make_dataset(X_val, y_val, batch_size=args.batch_size)
+test_data = make_dataset(X_test, y_test, batch_size=args.batch_size)
 
 model = models.Sequential([
     layers.Input(shape=(360, 3)),
@@ -60,11 +96,10 @@ cb = [
                               monitor="val_loss", save_best_only=True, verbose=0),
     callbacks.CSVLogger(os.path.join(args.model_dir, "training_log.csv")),
 ]
-history = model.fit(X_train, y_train, validation_data=(X_val, y_val), epochs=args.epochs,
-                    batch_size=args.batch_size, callbacks=cb,
-                    shuffle=True, verbose=1)
-test_loss, test_acc = model.evaluate(X_test, y_test, verbose=0)
-y_pred = np.argmax(model.predict(X_test, verbose=0), axis=1)
+history = model.fit(train_data, validation_data=val_data, epochs=args.epochs,
+                    callbacks=cb, verbose=1)
+test_loss, test_acc = model.evaluate(test_data, verbose=0)
+y_pred = np.argmax(model.predict(test_data, verbose=0), axis=1)
 print(f"Test beat accuracy: {test_acc:.2%}; loss: {test_loss:.4f}")
 print(classification_report(y_test, y_pred, labels=np.arange(len(classes)),
                             target_names=classes, zero_division=0))
